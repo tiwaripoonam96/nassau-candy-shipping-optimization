@@ -1,6 +1,8 @@
 
-import streamlit as st
+import itertools
+
 import pandas as pd
+import streamlit as st
 
 st.set_page_config(
     page_title="Nassau Candy Analytics",
@@ -10,9 +12,15 @@ st.set_page_config(
 
 st.title("📦 Nassau Candy Shipping & Profitability")
 st.write(
-    "Explore shipping performance, sales, and profitability "
-    "using your own dataset."
+    "Explore shipping performance, sales, profitability, "
+    "and a factory allocation optimization prototype."
 )
+
+# =========================================================
+# PART 1: REAL DATASET ANALYTICS
+# =========================================================
+
+st.header("1. Business Analytics")
 
 uploaded_file = st.file_uploader(
     "Upload the Nassau Candy CSV dataset",
@@ -31,7 +39,9 @@ if uploaded_file is not None:
         missing = [col for col in required if col not in df.columns]
 
         if missing:
-            st.error("Missing required columns: " + ", ".join(missing))
+            st.error(
+                "Missing required columns: " + ", ".join(missing)
+            )
         else:
             df["Order Date"] = pd.to_datetime(
                 df["Order Date"], errors="coerce"
@@ -48,26 +58,41 @@ if uploaded_file is not None:
 
             c1, c2, c3, c4 = st.columns(4)
 
-            c1.metric("Unique Orders", f"{df['Order ID'].nunique():,}")
-            c2.metric("Total Sales", f"{df['Sales'].sum():,.2f}")
-            c3.metric("Gross Profit", f"{df['Gross Profit'].sum():,.2f}")
-
-            margin = (
-                df["Gross Profit"].sum() / df["Sales"].sum() * 100
-                if df["Sales"].sum() != 0 else 0
+            c1.metric(
+                "Unique Orders",
+                f"{df['Order ID'].nunique():,}"
             )
+            c2.metric(
+                "Total Sales",
+                f"{df['Sales'].sum():,.2f}"
+            )
+            c3.metric(
+                "Gross Profit",
+                f"{df['Gross Profit'].sum():,.2f}"
+            )
+
+            total_sales = df["Sales"].sum()
+            margin = (
+                df["Gross Profit"].sum() / total_sales * 100
+                if total_sales != 0 else 0
+            )
+
             c4.metric("Gross Profit Margin", f"{margin:.2f}%")
 
             st.subheader("Shipping performance")
 
             shipping = (
                 df.dropna(subset=["Shipping Days"])
+                .query("`Shipping Days` >= 0")
                 .groupby("Ship Mode")["Shipping Days"]
                 .mean()
                 .sort_values()
             )
 
-            st.bar_chart(shipping)
+            if not shipping.empty:
+                st.bar_chart(shipping)
+            else:
+                st.info("No valid shipping-duration data found.")
 
             st.subheader("Profitability by region")
 
@@ -84,12 +109,225 @@ if uploaded_file is not None:
 
             st.caption(
                 "Shipping Days measures order-to-ship time, "
-                "not necessarily delivery time. Factory-level "
-                "optimization requires additional factory data."
+                "not necessarily delivery time. The uploaded dataset "
+                "does not provide actual factory assignments or "
+                "factory-level shipping costs."
             )
 
     except Exception as e:
         st.error(f"Unable to read this CSV: {e}")
 
 else:
-    st.info("Upload your CSV file to view the dashboard.")
+    st.info("Upload your CSV file to view business analytics.")
+
+
+# =========================================================
+# PART 2: FACTORY ALLOCATION OPTIMIZATION PROTOTYPE
+# =========================================================
+
+st.divider()
+st.header("2. Factory Reallocation Simulator")
+
+st.warning(
+    "Educational prototype: all factories, capacities, orders, "
+    "eligibility rules, and shipping costs below are hypothetical. "
+    "Results do not represent actual Nassau Candy operations."
+)
+
+st.write(
+    "The simulator assigns each order to an eligible factory, "
+    "respects factory capacity, and searches for the lowest total "
+    "shipping cost using the example data."
+)
+
+factories = pd.DataFrame({
+    "Factory": ["Factory A", "Factory B", "Factory C"],
+    "Capacity": [100, 120, 80]
+})
+
+orders = pd.DataFrame({
+    "Order ID": ["Order 1", "Order 2", "Order 3", "Order 4"],
+    "Product": ["Chocolate", "Gummies", "Chocolate", "Gummies"],
+    "Destination": ["North", "South", "East", "West"],
+    "Units": [30, 40, 25, 35]
+})
+
+# Hypothetical cost per unit shipped to each destination.
+shipping_cost = pd.DataFrame(
+    {
+        "North": [4, 6, 5],
+        "South": [7, 3, 6],
+        "East": [5, 4, 2],
+        "West": [6, 5, 4]
+    },
+    index=factories["Factory"]
+)
+
+# True means the factory is allowed to make that product.
+eligibility = pd.DataFrame(
+    {
+        "Chocolate": [True, True, False],
+        "Gummies": [True, False, True]
+    },
+    index=factories["Factory"]
+)
+
+with st.expander("View hypothetical input data"):
+    st.write("Factory capacities")
+    st.dataframe(factories, use_container_width=True)
+
+    st.write("Orders")
+    st.dataframe(orders, use_container_width=True)
+
+    st.write("Shipping cost per unit")
+    st.dataframe(shipping_cost, use_container_width=True)
+
+    st.write("Product eligibility (True = allowed)")
+    st.dataframe(eligibility, use_container_width=True)
+
+if st.button("Optimize Factory Allocation", type="primary"):
+    factory_names = factories["Factory"].tolist()
+    capacities = {
+        row["Factory"]: int(row["Capacity"])
+        for _, row in factories.iterrows()
+    }
+
+    # Find eligible factories for every order.
+    choices = []
+
+    for _, order in orders.iterrows():
+        eligible_factories = [
+            factory
+            for factory in factory_names
+            if bool(
+                eligibility.loc[factory, order["Product"]]
+            )
+        ]
+        choices.append(eligible_factories)
+
+    # Exhaustively test possible assignments for this small demo.
+    best_assignment = None
+    best_cost = float("inf")
+
+    for assignment in itertools.product(*choices):
+        used_capacity = {factory: 0 for factory in factory_names}
+        total_cost = 0
+
+        for i, factory in enumerate(assignment):
+            order = orders.iloc[i]
+            used_capacity[factory] += int(order["Units"])
+
+            unit_cost = float(
+                shipping_cost.loc[factory, order["Destination"]]
+            )
+            total_cost += int(order["Units"]) * unit_cost
+
+        # Reject assignments that exceed any factory's capacity.
+        if any(
+            used_capacity[factory] > capacities[factory]
+            for factory in factory_names
+        ):
+            continue
+
+        if total_cost < best_cost:
+            best_cost = total_cost
+            best_assignment = assignment
+
+    if best_assignment is None:
+        st.error(
+            "No feasible allocation exists for the current "
+            "orders, capacities, and eligibility rules."
+        )
+    else:
+        results = []
+
+        for i, factory in enumerate(best_assignment):
+            order = orders.iloc[i]
+            unit_cost = float(
+                shipping_cost.loc[factory, order["Destination"]]
+            )
+
+            results.append({
+                "Order ID": order["Order ID"],
+                "Product": order["Product"],
+                "Destination": order["Destination"],
+                "Units": int(order["Units"]),
+                "Assigned Factory": factory,
+                "Cost per Unit": unit_cost,
+                "Total Shipping Cost": int(order["Units"]) * unit_cost
+            })
+
+        optimal_df = pd.DataFrame(results)
+
+        # Validate the allocation before showing results.
+        assert len(optimal_df) == len(orders)
+        assert optimal_df["Order ID"].is_unique
+
+        for _, row in optimal_df.iterrows():
+            assert bool(
+                eligibility.loc[
+                    row["Assigned Factory"], row["Product"]
+                ]
+            )
+
+        assigned_by_factory = (
+            optimal_df.groupby("Assigned Factory")["Units"].sum()
+        )
+
+        for _, factory_row in factories.iterrows():
+            factory = factory_row["Factory"]
+            assigned = int(assigned_by_factory.get(factory, 0))
+            assert assigned <= int(factory_row["Capacity"])
+
+        st.success("Optimal allocation found; validation passed.")
+
+        st.subheader("Recommended factory assignments")
+        st.dataframe(optimal_df, use_container_width=True)
+
+        st.subheader("Optimization summary")
+
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Orders Assigned", f"{len(optimal_df)} / {len(orders)}")
+        c2.metric("Total Shipping Cost", f"{best_cost:,.2f}")
+        c3.metric("Factories Used", str(
+            optimal_df["Assigned Factory"].nunique()
+        ))
+
+        st.subheader("Factory capacity utilization")
+
+        capacity_results = factories.copy()
+        capacity_results["Units Assigned"] = (
+            capacity_results["Factory"]
+            .map(assigned_by_factory)
+            .fillna(0)
+            .astype(int)
+        )
+        capacity_results["Remaining Capacity"] = (
+            capacity_results["Capacity"]
+            - capacity_results["Units Assigned"]
+        )
+        capacity_results["Utilization (%)"] = (
+            capacity_results["Units Assigned"]
+            / capacity_results["Capacity"] * 100
+        ).round(2)
+
+        st.dataframe(capacity_results, use_container_width=True)
+
+        st.bar_chart(
+            capacity_results.set_index("Factory")["Utilization (%)"]
+        )
+
+        csv_data = optimal_df.to_csv(index=False).encode("utf-8")
+
+        st.download_button(
+            "Download allocation results (CSV)",
+            data=csv_data,
+            file_name="factory_allocation_demo.csv",
+            mime="text/csv"
+        )
+
+        st.caption(
+            "The reported cost is calculated from hypothetical "
+            "per-unit shipping costs. It is not a measured saving "
+            "against actual factory operations."
+        )
