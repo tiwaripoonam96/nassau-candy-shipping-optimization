@@ -3,12 +3,19 @@ import itertools
 
 import pandas as pd
 import streamlit as st
+import joblib
+from pathlib import Path
 
 st.set_page_config(
     page_title="Nassau Candy Analytics",
     page_icon="📦",
     layout="wide"
 )
+
+@st.cache_resource
+def load_shipping_model():
+    model_path = Path(__file__).parent / "shipping_duration_model.pkl"
+    return joblib.load(model_path)
 
 st.title("📦 Nassau Candy Shipping & Profitability")
 st.write(
@@ -331,3 +338,114 @@ if st.button("Optimize Factory Allocation", type="primary"):
             "per-unit shipping costs. It is not a measured saving "
             "against actual factory operations."
         )
+
+# =========================================================
+# PART 3: ML SHIPPING DURATION PREDICTOR
+# =========================================================
+
+st.divider()
+st.header("3. ML Shipping Duration Predictor")
+
+st.write(
+    "Predict estimated order-to-ship duration using the trained "
+    "machine learning model."
+)
+
+model_features = [
+    "Ship Mode",
+    "Division",
+    "Region",
+    "Sales",
+    "Units",
+    "Gross Profit",
+    "Cost"
+]
+
+if uploaded_file is None:
+    st.info("Upload your Nassau Candy CSV above to use the predictor.")
+
+elif not all(col in df.columns for col in model_features):
+    st.warning(
+        "Your CSV is missing required model features: "
+        + ", ".join(
+            col for col in model_features if col not in df.columns
+        )
+    )
+
+else:
+    try:
+        model = load_shipping_model()
+
+        with st.form("ml_prediction_form"):
+            st.subheader("Enter order details")
+
+            ship_mode = st.selectbox(
+                "Ship Mode",
+                sorted(df["Ship Mode"].dropna().unique())
+            )
+
+            division = st.selectbox(
+                "Division",
+                sorted(df["Division"].dropna().unique())
+            )
+
+            region = st.selectbox(
+                "Region",
+                sorted(df["Region"].dropna().unique())
+            )
+
+            sales = st.number_input(
+                "Sales", min_value=0.0, value=100.0
+            )
+
+            units = st.number_input(
+                "Units", min_value=0, value=10, step=1
+            )
+
+            gross_profit = st.number_input(
+                "Gross Profit", value=50.0
+            )
+
+            cost = st.number_input(
+                "Cost", min_value=0.0, value=50.0
+            )
+
+            predict = st.form_submit_button(
+                "Predict Shipping Duration"
+            )
+
+        if predict:
+            input_df = pd.DataFrame([{
+                "Ship Mode": ship_mode,
+                "Division": division,
+                "Region": region,
+                "Sales": sales,
+                "Units": units,
+                "Gross Profit": gross_profit,
+                "Cost": cost
+            }])
+
+            prediction = float(model.predict(input_df)[0])
+
+            if prediction < 0:
+                st.warning(
+                    f"The model returned {prediction:.2f} days. "
+                    "Please review the model output."
+                )
+            else:
+                st.metric(
+                    "Estimated Order-to-Ship Duration",
+                    f"{prediction:.1f} days"
+                )
+
+                st.caption(
+                    "This is an estimate, not a guaranteed "
+                    "delivery time."
+                )
+
+    except Exception as e:
+        st.error(
+            "Unable to load or run the ML model. "
+            "Check the model file and package versions."
+        )
+        st.exception(e)
