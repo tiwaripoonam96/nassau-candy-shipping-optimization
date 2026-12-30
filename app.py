@@ -1,451 +1,381 @@
+"""
+app.py - Nassau Candy Distributor | Factory Reallocation & Shipping Optimization
 
-import itertools
+Launch with:
+    streamlit run app.py
+"""
 
+import numpy as np
 import pandas as pd
+import plotly.express as px
 import streamlit as st
-import joblib
-from pathlib import Path
+
+from factory_optimization import (
+    CAPACITY_HEADROOM,
+    FACTORIES,
+    FACTORY_NAMES,
+    FREIGHT_COST_PER_UNIT_MILE,
+    LEAD_TIME_TOLERANCE_DAYS,
+    MODEL_PATH,
+    ROAD_CIRCUITY_FACTOR,
+    build_context,
+    build_scenarios,
+    compute_kpis,
+    distance_factory_to_state,
+    evaluate_move,
+    factory_summary,
+    load_dataset,
+    load_or_train_model,
+    predict_lead_time,
+    product_catalog,
+    recommend_reassignments,
+    regional_summary,
+)
 
 st.set_page_config(
-    page_title="Nassau Candy Analytics",
-    page_icon="📦",
-    layout="wide"
+    page_title="Nassau Candy | Factory Reallocation Optimizer",
+    page_icon="🍬",
+    layout="wide",
 )
 
-@st.cache_resource
-def load_shipping_model():
-    model_path = Path(__file__).parent / "shipping_duration_model.pkl"
-    return joblib.load(model_path)
 
-st.title("📦 Nassau Candy Shipping & Profitability")
-st.write(
-    "Explore shipping performance, sales, profitability, "
-    "and a factory allocation optimization prototype."
-)
-
-# =========================================================
-# PART 1: REAL DATASET ANALYTICS
-# =========================================================
-
-st.header("1. Business Analytics")
-
-uploaded_file = st.file_uploader(
-    "Upload the Nassau Candy CSV dataset",
-    type=["csv"]
-)
-
-if uploaded_file is not None:
-    try:
-        df = pd.read_csv(uploaded_file)
-
-        required = [
-            "Order ID", "Sales", "Gross Profit",
-            "Cost", "Ship Mode", "Order Date", "Ship Date"
-        ]
-
-        missing = [col for col in required if col not in df.columns]
-
-        if missing:
-            st.error(
-                "Missing required columns: " + ", ".join(missing)
-            )
-        else:
-            df["Order Date"] = pd.to_datetime(
-                df["Order Date"], errors="coerce"
-            )
-            df["Ship Date"] = pd.to_datetime(
-                df["Ship Date"], errors="coerce"
-            )
-
-            df["Shipping Days"] = (
-                df["Ship Date"] - df["Order Date"]
-            ).dt.days
-
-            st.subheader("Business overview")
-
-            c1, c2, c3, c4 = st.columns(4)
-
-            c1.metric(
-                "Unique Orders",
-                f"{df['Order ID'].nunique():,}"
-            )
-            c2.metric(
-                "Total Sales",
-                f"{df['Sales'].sum():,.2f}"
-            )
-            c3.metric(
-                "Gross Profit",
-                f"{df['Gross Profit'].sum():,.2f}"
-            )
-
-            total_sales = df["Sales"].sum()
-            margin = (
-                df["Gross Profit"].sum() / total_sales * 100
-                if total_sales != 0 else 0
-            )
-
-            c4.metric("Gross Profit Margin", f"{margin:.2f}%")
-
-            st.subheader("Shipping performance")
-
-            shipping = (
-                df.dropna(subset=["Shipping Days"])
-                .query("`Shipping Days` >= 0")
-                .groupby("Ship Mode")["Shipping Days"]
-                .mean()
-                .sort_values()
-            )
-
-            if not shipping.empty:
-                st.bar_chart(shipping)
-            else:
-                st.info("No valid shipping-duration data found.")
-
-            st.subheader("Profitability by region")
-
-            if "Region" in df.columns:
-                regional_profit = (
-                    df.groupby("Region")["Gross Profit"]
-                    .sum()
-                    .sort_values(ascending=False)
-                )
-                st.bar_chart(regional_profit)
-
-            st.subheader("Dataset preview")
-            st.dataframe(df.head(20), use_container_width=True)
-
-            st.caption(
-                "Shipping Days measures order-to-ship time, "
-                "not necessarily delivery time. The uploaded dataset "
-                "does not provide actual factory assignments or "
-                "factory-level shipping costs."
-            )
-
-    except Exception as e:
-        st.error(f"Unable to read this CSV: {e}")
-
-else:
-    st.info("Upload your CSV file to view business analytics.")
-
-
-# =========================================================
-# PART 2: FACTORY ALLOCATION OPTIMIZATION PROTOTYPE
-# =========================================================
-
-st.divider()
-st.header("2. Factory Reallocation Simulator")
-
-st.warning(
-    "Educational prototype: all factories, capacities, orders, "
-    "eligibility rules, and shipping costs below are hypothetical. "
-    "Results do not represent actual Nassau Candy operations."
-)
-
-st.write(
-    "The simulator assigns each order to an eligible factory, "
-    "respects factory capacity, and searches for the lowest total "
-    "shipping cost using the example data."
-)
-
-factories = pd.DataFrame({
-    "Factory": ["Factory A", "Factory B", "Factory C"],
-    "Capacity": [100, 120, 80]
-})
-
-orders = pd.DataFrame({
-    "Order ID": ["Order 1", "Order 2", "Order 3", "Order 4"],
-    "Product": ["Chocolate", "Gummies", "Chocolate", "Gummies"],
-    "Destination": ["North", "South", "East", "West"],
-    "Units": [30, 40, 25, 35]
-})
-
-# Hypothetical cost per unit shipped to each destination.
-shipping_cost = pd.DataFrame(
-    {
-        "North": [4, 6, 5],
-        "South": [7, 3, 6],
-        "East": [5, 4, 2],
-        "West": [6, 5, 4]
-    },
-    index=factories["Factory"]
-)
-
-# True means the factory is allowed to make that product.
-eligibility = pd.DataFrame(
-    {
-        "Chocolate": [True, True, False],
-        "Gummies": [True, False, True]
-    },
-    index=factories["Factory"]
-)
-
-with st.expander("View hypothetical input data"):
-    st.write("Factory capacities")
-    st.dataframe(factories, use_container_width=True)
-
-    st.write("Orders")
-    st.dataframe(orders, use_container_width=True)
-
-    st.write("Shipping cost per unit")
-    st.dataframe(shipping_cost, use_container_width=True)
-
-    st.write("Product eligibility (True = allowed)")
-    st.dataframe(eligibility, use_container_width=True)
-
-if st.button("Optimize Factory Allocation", type="primary"):
-    factory_names = factories["Factory"].tolist()
-    capacities = {
-        row["Factory"]: int(row["Capacity"])
-        for _, row in factories.iterrows()
+# ---------------------------------------------------------------------------
+# Cached data and model loaders
+# ---------------------------------------------------------------------------
+@st.cache_data(show_spinner="Crunching shipping data...")
+def load_all() -> dict:
+    df, source, notes = load_dataset()
+    ctx = build_context(df)
+    scenarios = build_scenarios(df, ctx)
+    return {
+        "df": df,
+        "source": source,
+        "notes": notes,
+        "ctx": ctx,
+        "scenarios": scenarios,
+        "recs": recommend_reassignments(scenarios),
+        "kpis": compute_kpis(df),
+        "regions": regional_summary(df),
+        "factories": factory_summary(df, ctx),
+        "catalog": product_catalog(df),
     }
 
-    # Find eligible factories for every order.
-    choices = []
 
-    for _, order in orders.iterrows():
-        eligible_factories = [
-            factory
-            for factory in factory_names
-            if bool(
-                eligibility.loc[factory, order["Product"]]
-            )
-        ]
-        choices.append(eligible_factories)
+@st.cache_resource(show_spinner="Loading lead-time model...")
+def get_model():
+    return load_or_train_model(load_all()["df"])
 
-    # Exhaustively test possible assignments for this small demo.
-    best_assignment = None
-    best_cost = float("inf")
 
-    for assignment in itertools.product(*choices):
-        used_capacity = {factory: 0 for factory in factory_names}
-        total_cost = 0
+def fmt(value, pattern: str = "{:,.2f}", suffix: str = "") -> str:
+    if value is None or pd.isna(value):
+        return "n/a"
+    return pattern.format(value) + suffix
 
-        for i, factory in enumerate(assignment):
-            order = orders.iloc[i]
-            used_capacity[factory] += int(order["Units"])
 
-            unit_cost = float(
-                shipping_cost.loc[factory, order["Destination"]]
-            )
-            total_cost += int(order["Units"]) * unit_cost
+# ---------------------------------------------------------------------------
+# Load data and sidebar
+# ---------------------------------------------------------------------------
+data = load_all()
+df = data["df"]
 
-        # Reject assignments that exceed any factory's capacity.
-        if any(
-            used_capacity[factory] > capacities[factory]
-            for factory in factory_names
-        ):
-            continue
+with st.sidebar:
+    st.header("About this run")
+    st.write(f"**Data source:** {data['source']}")
+    st.write(f"**Order lines:** {len(df):,}")
+    st.markdown("**Assumptions (editable in factory_optimization.py)**")
+    st.markdown(
+        f"- Freight: ${FREIGHT_COST_PER_UNIT_MILE:.4f} per unit per road mile\n"
+        f"- Road circuity factor: {ROAD_CIRCUITY_FACTOR}\n"
+        f"- Capacity headroom: {CAPACITY_HEADROOM}x\n"
+        f"- Max lead-time regression: {LEAD_TIME_TOLERANCE_DAYS} days"
+    )
+    st.caption("Freight cost is treated as a deduction from gross profit to get net margin.")
 
-        if total_cost < best_cost:
-            best_cost = total_cost
-            best_assignment = assignment
-
-    if best_assignment is None:
-        st.error(
-            "No feasible allocation exists for the current "
-            "orders, capacities, and eligibility rules."
-        )
-    else:
-        results = []
-
-        for i, factory in enumerate(best_assignment):
-            order = orders.iloc[i]
-            unit_cost = float(
-                shipping_cost.loc[factory, order["Destination"]]
-            )
-
-            results.append({
-                "Order ID": order["Order ID"],
-                "Product": order["Product"],
-                "Destination": order["Destination"],
-                "Units": int(order["Units"]),
-                "Assigned Factory": factory,
-                "Cost per Unit": unit_cost,
-                "Total Shipping Cost": int(order["Units"]) * unit_cost
-            })
-
-        optimal_df = pd.DataFrame(results)
-
-        # Validate the allocation before showing results.
-        assert len(optimal_df) == len(orders)
-        assert optimal_df["Order ID"].is_unique
-
-        for _, row in optimal_df.iterrows():
-            assert bool(
-                eligibility.loc[
-                    row["Assigned Factory"], row["Product"]
-                ]
-            )
-
-        assigned_by_factory = (
-            optimal_df.groupby("Assigned Factory")["Units"].sum()
-        )
-
-        for _, factory_row in factories.iterrows():
-            factory = factory_row["Factory"]
-            assigned = int(assigned_by_factory.get(factory, 0))
-            assert assigned <= int(factory_row["Capacity"])
-
-        st.success("Optimal allocation found; validation passed.")
-
-        st.subheader("Recommended factory assignments")
-        st.dataframe(optimal_df, use_container_width=True)
-
-        st.subheader("Optimization summary")
-
-        c1, c2, c3 = st.columns(3)
-        c1.metric("Orders Assigned", f"{len(optimal_df)} / {len(orders)}")
-        c2.metric("Total Shipping Cost", f"{best_cost:,.2f}")
-        c3.metric("Factories Used", str(
-            optimal_df["Assigned Factory"].nunique()
-        ))
-
-        st.subheader("Factory capacity utilization")
-
-        capacity_results = factories.copy()
-        capacity_results["Units Assigned"] = (
-            capacity_results["Factory"]
-            .map(assigned_by_factory)
-            .fillna(0)
-            .astype(int)
-        )
-        capacity_results["Remaining Capacity"] = (
-            capacity_results["Capacity"]
-            - capacity_results["Units Assigned"]
-        )
-        capacity_results["Utilization (%)"] = (
-            capacity_results["Units Assigned"]
-            / capacity_results["Capacity"] * 100
-        ).round(2)
-
-        st.dataframe(capacity_results, use_container_width=True)
-
-        st.bar_chart(
-            capacity_results.set_index("Factory")["Utilization (%)"]
-        )
-
-        csv_data = optimal_df.to_csv(index=False).encode("utf-8")
-
-        st.download_button(
-            "Download allocation results (CSV)",
-            data=csv_data,
-            file_name="factory_allocation_demo.csv",
-            mime="text/csv"
-        )
-
-        st.caption(
-            "The reported cost is calculated from hypothetical "
-            "per-unit shipping costs. It is not a measured saving "
-            "against actual factory operations."
-        )
-
-# =========================================================
-# PART 3: ML SHIPPING DURATION PREDICTOR
-# =========================================================
-
-st.divider()
-st.header("3. ML Shipping Duration Predictor")
-
-st.write(
-    "Predict estimated order-to-ship duration using the trained "
-    "machine learning model."
+st.title("🍬 Nassau Candy: Factory Reallocation & Shipping Optimization")
+st.caption(
+    "Simulate factory-to-product reassignments, quantify their operational impact "
+    "before execution, and recommend optimal configurations at scale."
 )
+for note in data["notes"]:
+    st.warning(note)
 
-model_features = [
-    "Ship Mode",
-    "Division",
-    "Region",
-    "Sales",
-    "Units",
-    "Gross Profit",
-    "Cost"
-]
+tab1, tab2, tab3, tab4 = st.tabs([
+    "1. Executive Overview",
+    "2. Reassignment Simulator",
+    "3. AI Recommendations",
+    "4. Lead-Time Predictor",
+])
 
-if uploaded_file is None:
-    st.info("Upload your Nassau Candy CSV above to use the predictor.")
+# ---------------------------------------------------------------------------
+# Tab 1 - Executive supply chain overview
+# ---------------------------------------------------------------------------
+with tab1:
+    st.subheader("Executive Supply Chain Overview")
+    k = data["kpis"]
 
-elif not all(col in df.columns for col in model_features):
-    st.warning(
-        "Your CSV is missing required model features: "
-        + ", ".join(
-            col for col in model_features if col not in df.columns
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Total Orders", fmt(k["total_orders"], "{:,}"))
+    c2.metric("Avg Lead Time", fmt(k["avg_lead_time_days"], "{:.2f}", " days"))
+    c3.metric("Avg Shipping Distance", fmt(k["avg_shipping_distance_mi"], "{:,.0f}", " mi"))
+    c4.metric("Gross Margin %", fmt(k["gross_margin_pct"], "{:.1f}", "%"))
+
+    c5, c6 = st.columns(2)
+    c5.metric("Logistics Cost (est.)", fmt(k["logistics_cost_usd"], "${:,.0f}"))
+    c6.metric("Net Margin % after freight", fmt(k["net_margin_pct"], "{:.1f}", "%"))
+
+    regions = data["regions"]
+    col_a, col_b = st.columns(2)
+    with col_a:
+        fig = px.bar(
+            regions, x="region", y="avg_lead_time_days",
+            color="avg_lead_time_days", color_continuous_scale="Reds",
+            title="Regional bottlenecks: average lead time (days)",
+            text_auto=".2f",
         )
+        fig.update_layout(coloraxis_showscale=False, xaxis_title="", yaxis_title="Days")
+        st.plotly_chart(fig, use_container_width=True)
+    with col_b:
+        fig = px.bar(
+            regions, x="region", y="avg_distance_mi",
+            color="avg_distance_mi", color_continuous_scale="Blues",
+            title="Regional shipping distance from assigned factory (mi)",
+            text_auto=",.0f",
+        )
+        fig.update_layout(coloraxis_showscale=False, xaxis_title="", yaxis_title="Miles")
+        st.plotly_chart(fig, use_container_width=True)
+
+    factories = data["factories"]
+    col_c, col_d = st.columns(2)
+    with col_c:
+        fig = px.bar(
+            factories, x="factory", y="utilization_pct",
+            color="utilization_pct", color_continuous_scale="Oranges",
+            title="Factory capacity utilization (%)",
+            text_auto=".0f",
+        )
+        fig.update_layout(coloraxis_showscale=False, xaxis_title="", yaxis_title="% of capacity")
+        st.plotly_chart(fig, use_container_width=True)
+    with col_d:
+        fig = px.scatter_geo(
+            factories, lat="lat", lon="lon", hover_name="factory",
+            hover_data={"location": True, "products": True, "lat": False, "lon": False},
+            size="units", size_max=28, scope="usa",
+            title="Factory network",
+        )
+        fig.update_layout(margin=dict(l=0, r=0, t=50, b=0))
+        st.plotly_chart(fig, use_container_width=True)
+
+    st.markdown("**Regional summary**")
+    st.dataframe(regions, use_container_width=True, hide_index=True)
+
+# ---------------------------------------------------------------------------
+# Tab 2 - Factory-product reassignment simulator (what-if engine)
+# ---------------------------------------------------------------------------
+with tab2:
+    st.subheader("Factory-Product Reassignment Simulator")
+    st.caption("Pick a product, its current factory, and a proposed factory. Impact recalculates instantly.")
+
+    catalog = data["catalog"]
+    labels = {r.product_id: f"{r.product_name} ({r.division})" for r in catalog.itertuples()}
+
+    s1, s2, s3 = st.columns([2, 1, 1])
+    product_id = s1.selectbox(
+        "Product / Division",
+        catalog["product_id"].tolist(),
+        format_func=lambda pid: labels[pid],
+        key="sim_product",
+    )
+    default_current = catalog.loc[catalog["product_id"] == product_id, "current_factory"].iloc[0]
+    current = s2.selectbox(
+        "Current factory",
+        FACTORY_NAMES,
+        index=FACTORY_NAMES.index(default_current),
+        key=f"cur_{product_id}",
     )
 
-else:
-    try:
-        model = load_shipping_model()
+    rec_match = data["recs"][data["recs"]["product_id"] == product_id]
+    if not rec_match.empty and rec_match["recommended_factory"].iloc[0] != current:
+        default_proposed = rec_match["recommended_factory"].iloc[0]
+    else:
+        default_proposed = next(f for f in FACTORY_NAMES if f != current)
+    proposed = s3.selectbox(
+        "Proposed new factory",
+        FACTORY_NAMES,
+        index=FACTORY_NAMES.index(default_proposed),
+        key=f"prop_{product_id}_{current}",
+    )
 
-        with st.form("ml_prediction_form"):
-            st.subheader("Enter order details")
+    product_rows = df[df["product_id"] == product_id]
+    before = evaluate_move(product_rows, current, current, data["ctx"])
+    after = evaluate_move(product_rows, current, proposed, data["ctx"])
 
-            ship_mode = st.selectbox(
-                "Ship Mode",
-                sorted(df["Ship Mode"].dropna().unique())
-            )
+    if proposed == current:
+        st.info("Current and proposed factories are the same. Choose a different factory to see the impact of a move.")
 
-            division = st.selectbox(
-                "Division",
-                sorted(df["Division"].dropna().unique())
-            )
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Distance Saved", fmt(after["distance_saved_mi"], "{:,.0f}", " mi"),
+              help="Change in average per-order road distance to customers.")
+    m2.metric("Lead Time Reduction", fmt(after["lead_time_reduction_days"], "{:.2f}", " days"))
+    m3.metric("Margin Uplift ($)", fmt(after["projected_savings_usd"], "${:,.2f}"),
+              delta=f"{after['margin_uplift_pts']:+.2f} pts margin")
+    m4.metric("Capacity Utilization", fmt(after["capacity_utilization_pct"], "{:.0f}", "%"),
+              delta=f"Risk: {after['capacity_risk']}", delta_color="off")
 
-            region = st.selectbox(
-                "Region",
-                sorted(df["Region"].dropna().unique())
-            )
+    if proposed != current:
+        if after["lead_time_reduction_days"] < -LEAD_TIME_TOLERANCE_DAYS:
+            st.warning("This move lengthens average lead time beyond the allowed tolerance. "
+                       "The recommendation engine would reject it.")
+        risk = after["capacity_risk"]
+        if risk == "HIGH":
+            st.error("Capacity risk is HIGH: the proposed factory would exceed its modelled capacity.")
+        elif risk == "MEDIUM":
+            st.warning("Capacity risk is MEDIUM: the proposed factory would run above 85% utilization.")
+        else:
+            st.success("Capacity risk is LOW: the proposed factory has headroom for this volume.")
 
-            sales = st.number_input(
-                "Sales", min_value=0.0, value=100.0
-            )
+    comparison = pd.DataFrame({
+        "Metric": [
+            "Avg shipping distance (mi)",
+            "Avg lead time (days)",
+            "Logistics cost (USD)",
+            "Gross margin after freight (%)",
+            "Capacity utilization (%)",
+        ],
+        "Current": [
+            before["avg_distance_current_mi"],
+            before["lead_time_current_days"],
+            before["freight_cost_current_usd"],
+            before["margin_before_pct"],
+            before["capacity_utilization_pct"],
+        ],
+        "Proposed": [
+            after["avg_distance_proposed_mi"],
+            after["lead_time_proposed_days"],
+            after["freight_cost_proposed_usd"],
+            after["margin_after_pct"],
+            after["capacity_utilization_pct"],
+        ],
+    })
+    comparison["Change"] = comparison["Proposed"] - comparison["Current"]
+    st.dataframe(comparison.round(2), use_container_width=True, hide_index=True)
 
-            units = st.number_input(
-                "Units", min_value=0, value=10, step=1
-            )
+    st.caption(
+        f"Based on {int(after['units']):,} units across {len(product_rows):,} order lines. "
+        f"Factory locations: {FACTORIES[current]['location']} (current) to "
+        f"{FACTORIES[proposed]['location']} (proposed)."
+    )
 
-            gross_profit = st.number_input(
-                "Gross Profit", value=50.0
-            )
+# ---------------------------------------------------------------------------
+# Tab 3 - AI recommendation engine at scale
+# ---------------------------------------------------------------------------
+with tab3:
+    st.subheader("AI Recommendation Engine at Scale")
+    st.caption(
+        "Every product is evaluated against all five factories. A move is recommended only if it saves "
+        "freight, keeps lead time within tolerance, and stays out of HIGH capacity risk."
+    )
+    recs = data["recs"]
 
-            cost = st.number_input(
-                "Cost", min_value=0.0, value=50.0
-            )
+    if recs.empty:
+        st.info("No reassignment clears the savings, lead-time, and capacity guardrails. "
+                "The current configuration is the best available under these assumptions.")
+    else:
+        r1, r2, r3 = st.columns(3)
+        r1.metric("Products to reallocate", f"{len(recs):,}")
+        r2.metric("Projected savings", f"${recs['projected_savings_usd'].sum():,.2f}")
+        r3.metric("Avg lead-time reduction", f"{recs['lead_time_reduction_days'].mean():.2f} days")
 
-            predict = st.form_submit_button(
-                "Predict Shipping Duration"
-            )
+        if len(recs) > 1:
+            top_n = st.slider("Show top N recommendations", 1, len(recs), min(10, len(recs)))
+        else:
+            top_n = 1
+        top = recs.head(top_n)
 
-        if predict:
-            input_df = pd.DataFrame([{
-                "Ship Mode": ship_mode,
-                "Division": division,
-                "Region": region,
-                "Sales": sales,
-                "Units": units,
-                "Gross Profit": gross_profit,
-                "Cost": cost
-            }])
+        st.dataframe(top, use_container_width=True, hide_index=True)
 
-            prediction = float(model.predict(input_df)[0])
-
-            if prediction < 0:
-                st.warning(
-                    f"The model returned {prediction:.2f} days. "
-                    "Please review the model output."
-                )
-            else:
-                st.metric(
-                    "Estimated Order-to-Ship Duration",
-                    f"{prediction:.1f} days"
-                )
-
-                st.caption(
-                    "This is an estimate, not a guaranteed "
-                    "delivery time."
-                )
-
-    except Exception as e:
-        st.error(
-            "Unable to load or run the ML model. "
-            "Check the model file and package versions."
+        fig = px.bar(
+            top, x="product_name", y="projected_savings_usd",
+            color="recommended_factory",
+            title="Projected savings by product (USD, dataset period)",
+            text_auto=".2f",
         )
-        st.exception(e)
+        fig.update_layout(xaxis_title="", yaxis_title="USD")
+        st.plotly_chart(fig, use_container_width=True)
+
+    st.download_button(
+        label="Download recommended_reassignments.csv",
+        data=recs.to_csv(index=False).encode("utf-8"),
+        file_name="recommended_reassignments.csv",
+        mime="text/csv",
+        type="primary",
+        disabled=recs.empty,
+    )
+
+# ---------------------------------------------------------------------------
+# Tab 4 - ML lead-time predictor
+# ---------------------------------------------------------------------------
+with tab4:
+    st.subheader("ML Lead-Time Predictor")
+    st.caption("Random Forest model trained on historical order lines to estimate shipping duration.")
+
+    try:
+        model, metrics, status = get_model()
+    except Exception as exc:  # show a friendly message instead of crashing
+        st.error(f"Could not train or load the lead-time model: {exc}")
+        model = None
+
+    if model is not None:
+        m1, m2, m3 = st.columns(3)
+        m1.metric("Holdout MAE", fmt(metrics["mae_days"], "{:.2f}", " days"))
+        m2.metric("Holdout R²", fmt(metrics["r2"], "{:.3f}"))
+        m3.metric("Training rows", fmt(metrics["rows"], "{:,}"))
+        st.caption(f"Model {status} ({MODEL_PATH.name}). Auto-trains if the file is missing or unreadable.")
+
+        ship_modes = sorted(df["ship_mode"].unique().tolist())
+        regions = sorted(df["region"].unique().tolist())
+        states = sorted(df["state"].unique().tolist())
+        divisions = sorted(df["division"].unique().tolist())
+
+        c1, c2, c3 = st.columns(3)
+        ship_mode = c1.selectbox(
+            "Ship mode", ship_modes,
+            index=ship_modes.index("Standard Class") if "Standard Class" in ship_modes else 0,
+        )
+        region = c2.selectbox("Customer region", regions)
+        state = c3.selectbox("Customer state", states)
+
+        c4, c5, c6 = st.columns(3)
+        division = c4.selectbox("Product division", divisions)
+        factory = c5.selectbox("Fulfilling factory", FACTORY_NAMES)
+        units = c6.number_input("Units per order", min_value=1, max_value=10000, value=5, step=1)
+
+        predicted = predict_lead_time(model, ship_mode, region, state, division, factory, units)
+        distance = distance_factory_to_state(factory, state)
+
+        p1, p2 = st.columns(2)
+        p1.metric("Predicted lead time", f"{predicted:.1f} days")
+        p2.metric("Road distance to customer", f"{distance:,.0f} mi",
+                  help=f"From {FACTORIES[factory]['location']} to the centre of {state}.")
+
+        st.markdown("**Same order fulfilled from each factory**")
+        comparison = pd.DataFrame([
+            {
+                "factory": f,
+                "location": FACTORIES[f]["location"],
+                "road_miles": distance_factory_to_state(f, state),
+                "predicted_lead_time_days": predict_lead_time(
+                    model, ship_mode, region, state, division, f, units
+                ),
+            }
+            for f in FACTORY_NAMES
+        ]).round(2).sort_values("predicted_lead_time_days")
+
+        fig = px.bar(
+            comparison, x="factory", y="predicted_lead_time_days",
+            color="predicted_lead_time_days", color_continuous_scale="Teal_r",
+            hover_data={"location": True, "road_miles": True},
+            title=f"Predicted lead time to {state} by fulfilling factory",
+            text_auto=".1f",
+        )
+        fig.update_layout(coloraxis_showscale=False, xaxis_title="", yaxis_title="Days")
+        st.plotly_chart(fig, use_container_width=True)
