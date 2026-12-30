@@ -1,6 +1,12 @@
 # Nassau Candy Distributor: Factory Reallocation & Shipping Optimization
 
 An analytics and decision-support system that tests factory-to-product assignments before anything changes on the factory floor. It quantifies shipping distance, lead time, logistics cost, and gross margin for any reassignment scenario, then recommends the configuration that performs best across the catalog.
+## Project Links & Media
+* **Live Interactive Dashboard:** (https://candyshippingproject.streamlit.app/)
+* **Technical Research Paper:** (https://docs.google.com/document/d/1-0Zwh3Hy6OB8NKnLRXsWpi1SywqEuCsh4t5I2MiPLwU/edit?usp=drivesdk)
+* **Project Walkthrough Video:** (https://drive.google.com/file/d/1k9qONbN22yVaQPT5UvRzPxK0vva_wwPJ/view?usp=sharing)
+* **Internship Experience & Feedback:** (https://drive.google.com/file/d/1-KvcgKHGXBY1A7Dx4iGXmJSZC5PQznL1/view?usp=sharing)
+*
 
 ## The problem
 
